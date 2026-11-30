@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,8 +81,12 @@ class Geocoder:
         return coords
 
     def _save_cache(self) -> None:
+        # Write-then-rename so an interrupt mid-write can't leave a truncated
+        # cache behind. os.replace is atomic on POSIX and Windows.
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cache_path.write_text(json.dumps(self._cache, indent=2, sort_keys=True))
+        tmp = self.cache_path.with_suffix(self.cache_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self._cache, indent=2, sort_keys=True))
+        os.replace(tmp, self.cache_path)
 
     def close(self) -> None:
         self._client.close()
