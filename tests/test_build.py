@@ -5,6 +5,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from scraper import build as build_mod
 from scraper.build import _dedup_key_from_name, load_seed, merge_firms
 from scraper.sec_bulk import _CACHE_FIELDS, fetch_bay_area_vc_firms
@@ -324,3 +326,63 @@ def test_carry_forward_restores_website_tag_provenance() -> None:
     assert fresh[0]["inference_source"] == "https://acme.vc/about"
     assert fresh[0]["inference_evidence"] == "Homepage: 'we back seed fintech'."
     assert fresh[0]["thesis_source"] == "https://acme.vc/about"
+
+
+def _two_firm_payload() -> dict:
+    return {
+        "generated_with_enrichers": ["form_d", "sec_bulk"],
+        "firm_count": 2,
+        "firms": [
+            {"id": "acme", "name": "Acme Ventures", "aum_usd": 1, "inferred_thesis": "Old thesis."},
+            {"id": "sec-999", "sec_crd": "999", "name": "Other Capital", "tier": "lite"},
+        ],
+    }
+
+
+def test_firm_flag_keeps_every_other_firm(monkeypatch, tmp_path) -> None:
+    # --firm used to return only the rebuilt firm, and write_outputs then
+    # overwrote firms.json with a one-firm file.
+    prev = tmp_path / "firms.json"
+    prev.write_text(json.dumps(_two_firm_payload()))
+    monkeypatch.setattr(build_mod, "OUT_PATH", prev)
+    monkeypatch.setattr(
+        build_mod, "load_seed",
+        lambda: [{"id": "acme", "name": "Acme Ventures", "aum_usd": 2}, {"id": "zeta", "name": "Zeta"}],
+    )
+
+    out = build_mod.build([], only_firm="acme")
+    assert [f["id"] for f in out["firms"]] == ["acme", "sec-999"]
+    assert out["firm_count"] == 2
+    assert out["firms"][0]["aum_usd"] == 2, "the rebuilt record replaces the old one"
+    assert out["firms"][0]["inferred_thesis"] == "Old thesis.", "enrichment not rerun is carried forward"
+    assert out["firms"][1] == _two_firm_payload()["firms"][1], "other firms are untouched"
+    assert out["generated_with_enrichers"] == ["form_d", "sec_bulk"]
+
+
+def test_firm_flag_appends_a_firm_new_to_the_payload(monkeypatch, tmp_path) -> None:
+    prev = tmp_path / "firms.json"
+    prev.write_text(json.dumps(_two_firm_payload()))
+    monkeypatch.setattr(build_mod, "OUT_PATH", prev)
+    monkeypatch.setattr(build_mod, "load_seed", lambda: [{"id": "zeta", "name": "Zeta"}])
+
+    out = build_mod.build([], only_firm="zeta")
+    assert [f["id"] for f in out["firms"]] == ["acme", "sec-999", "zeta"]
+    assert out["firm_count"] == 3
+
+
+def test_firm_flag_no_preserve_drops_only_that_firms_old_enrichment(monkeypatch, tmp_path) -> None:
+    prev = tmp_path / "firms.json"
+    prev.write_text(json.dumps(_two_firm_payload()))
+    monkeypatch.setattr(build_mod, "OUT_PATH", prev)
+    monkeypatch.setattr(build_mod, "load_seed", lambda: [{"id": "acme", "name": "Acme Ventures"}])
+
+    out = build_mod.build([], only_firm="acme", preserve=False)
+    assert "inferred_thesis" not in out["firms"][0]
+    assert len(out["firms"]) == 2
+
+
+def test_firm_flag_refuses_without_a_previous_build(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(build_mod, "OUT_PATH", tmp_path / "missing.json")
+    monkeypatch.setattr(build_mod, "load_seed", lambda: [{"id": "acme", "name": "Acme Ventures"}])
+    with pytest.raises(SystemExit):
+        build_mod.build([], only_firm="acme")

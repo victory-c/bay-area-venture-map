@@ -41,22 +41,43 @@ def test_fetch_by_crd_skips_mismatched_hit() -> None:
     assert client.fetch_by_crd("157518") is None
 
 
-def test_fetch_by_name_returns_top_hit() -> None:
+def test_fetch_by_name_rejects_an_unrelated_top_hit() -> None:
+    """IAPD's fuzzy top hit is some other adviser: return None rather than
+    stamping its AUM onto the wrong firm.
+    """
+    hits = [
+        {"_source": {"org_crd": "1", "org_name": "Totally Unrelated LLC", "firm_ia_aum": "1000"}},
+    ]
+    client = make_client(hits)
+    assert client.fetch_by_name("Sequoia") is None
+
+
+def test_fetch_by_name_matches_through_legal_suffix() -> None:
     hits = [
         {
             "_source": {
-                "org_crd": "1",
-                "org_name": "Top Hit",
-                "firm_ia_aum": "1000",
+                "org_crd": "157518",
+                "org_name": "Sequoia Capital Operations, LLC",
+                "firm_ia_aum": "85000000000",
             }
         },
-        {"_source": {"org_crd": "2", "org_name": "Second", "firm_ia_aum": "2000"}},
     ]
     client = make_client(hits)
-    info = client.fetch_by_name("anything")
+    info = client.fetch_by_name("Sequoia")
     assert info is not None
-    assert info.legal_name == "Top Hit"
-    assert info.aum_usd == 1000
+    assert info.legal_name == "Sequoia Capital Operations, LLC"
+    assert info.aum_usd == 85_000_000_000
+
+
+def test_fetch_by_name_skips_mismatch_then_takes_match() -> None:
+    hits = [
+        {"_source": {"org_crd": "9", "org_name": "Random Capital", "firm_ia_aum": "1"}},
+        {"_source": {"org_crd": "42", "org_name": "Founders Fund LP", "firm_ia_aum": "12000000000"}},
+    ]
+    client = make_client(hits)
+    info = client.fetch_by_name("Founders Fund")
+    assert info is not None
+    assert info.crd == "42"
 
 
 def test_fetch_by_name_handles_no_results() -> None:

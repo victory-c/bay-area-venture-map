@@ -17,6 +17,7 @@ from typing import Optional
 
 import httpx
 
+from scraper.names import dedup_key_from_name
 from scraper.useragent import USER_AGENT as _UA
 
 log = logging.getLogger(__name__)
@@ -78,11 +79,23 @@ class IapdClient:
         return None
 
     def fetch_by_name(self, name: str) -> Optional[AdviserInfo]:
-        """Best-effort lookup by name. Returns the top hit or None."""
-        hits = self.search(name)
-        if not hits:
+        """Look up a firm by name, accepting only a hit whose normalised name
+        matches the query.
+
+        IAPD's search is fuzzy, so its top hit for a name can be a different
+        adviser entirely. Taking it blindly stamps that adviser's AUM and CRD
+        onto the wrong firm; returning None keeps the seed value instead.
+        """
+        target = dedup_key_from_name(name)
+        if not target:
             return None
-        return self._parse_hit(hits[0].get("_source", {}))
+        for hit in self.search(name):
+            source = hit.get("_source", {})
+            hit_name = source.get("org_name") or source.get("firm_name") or ""
+            if dedup_key_from_name(hit_name) == target:
+                return self._parse_hit(source)
+        log.warning("No IAPD name match for %r", name)
+        return None
 
     @staticmethod
     def _parse_hit(source: dict) -> AdviserInfo:

@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import re
 from pathlib import Path
 from typing import Iterable
 
@@ -31,6 +30,7 @@ from scraper.llm_enrich import (
     QuotaExceeded,
     merge_into_firm,
 )
+from scraper.names import dedup_key_from_name as _dedup_key_from_name
 from scraper.nvca import NvcaClient
 from scraper.platforms import annotate_platforms, platform_candidates
 from scraper.sec_bulk import DEFAULT_CACHE as SEC_BULK_CACHE_NAME
@@ -153,38 +153,6 @@ def load_seed() -> list[dict]:
             firm["lng"] = lng
         firm.setdefault("tier", "rich")
     return firms
-
-
-_DEDUP_SUFFIXES = (
-    # Long-form legal suffixes (must come before their shorter prefixes).
-    " a delaware limited liability company",
-    " a california limited liability company",
-    " a delaware limited partnership",
-    " a delaware corporation",
-    " limited liability company", " limited partnership",
-    # Generic descriptors.
-    " capital partners", " venture partners", " ventures", " capital",
-    " partners", " management", " operations", " holdings", " group",
-    " associates", " advisers", " advisors", " fund", " funds",
-    " corporation", " corp", " company", " co",
-    " llc", " l.l.c.", " lp", " l.p.", " inc", " inc.", " ltd",
-)
-
-
-def _dedup_key_from_name(name: str) -> str:
-    s = name.lower().replace(".", "")
-    s = re.sub(r"\s*\([^)]*\)\s*", " ", s)  # drop parenthetical aliases like "(a16z)"
-    s = s.strip(" ,.")
-    while True:
-        stripped = s
-        for suffix in _DEDUP_SUFFIXES:
-            if stripped.endswith(suffix):
-                stripped = stripped[: -len(suffix)].rstrip(" ,.")
-                break
-        if stripped == s:
-            break
-        s = stripped
-    return "".join(ch for ch in s if ch.isalnum())
 
 
 def merge_firms(seed: list[dict], scraped: list[dict]) -> list[dict]:
@@ -674,10 +642,13 @@ def build(
     if "website" in enricher_set:
         enrich_websites(firms)
 
+    if only_firm:
+        return _splice_one_firm(firms, enricher_set, preserve)
+
     # Re-attach anything the enrichers we *didn't* run had contributed to the
     # previous build. Must come last, so a pass that did run always wins.
     manifest = set(enricher_set)
-    if preserve and not only_firm:
+    if preserve:
         previous = load_previous()
         if carry_forward_enrichment(firms, previous):
             # The payload now contains those enrichers' output, so the manifest
@@ -691,6 +662,35 @@ def build(
         "firms": firms,
     }
     return output
+
+
+def _splice_one_firm(rebuilt: list[dict], enricher_set: set[str], preserve: bool) -> dict:
+    """Swap a ``--firm`` rebuild into the previous payload instead of replacing it.
+
+    ``--firm X`` only rebuilds X, but ``write_outputs`` overwrites firms.json,
+    so returning the one-firm list would shrink the published dataset from
+    hundreds of firms to one. Every other firm is kept exactly as it was; the
+    rebuilt firm replaces its old record (or is appended if it is new), and
+    with ``preserve`` it keeps whatever the passes not run this time had added.
+    """
+    previous = load_previous()
+    prior = previous.get("firms") or []
+    if not prior:
+        raise SystemExit(
+            f"--firm needs an existing {OUT_PATH} to update; run a full build first"
+        )
+    if preserve:
+        carry_forward_enrichment(rebuilt, previous)
+
+    by_id = {f["id"]: f for f in rebuilt}
+    merged = [by_id.pop(f.get("id"), f) for f in prior]
+    merged.extend(by_id.values())
+    manifest = set(previous.get("generated_with_enrichers") or []) | enricher_set
+    return {
+        "generated_with_enrichers": sorted(manifest),
+        "firm_count": len(merged),
+        "firms": merged,
+    }
 
 
 def write_outputs(payload: dict) -> None:

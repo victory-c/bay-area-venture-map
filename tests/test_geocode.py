@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 
 from scraper.geocode import Geocoder
 
@@ -47,3 +48,25 @@ def test_cache_hit_skips_network(tmp_path: Path) -> None:
     g = Geocoder(cache_path=cache_path, client=http)
     coords = g.lookup("X")
     assert coords is not None and coords.lat == 1.0
+
+
+def test_save_cache_leaves_no_tmp_file(tmp_path: Path) -> None:
+    g = make_geocoder(tmp_path, [{"lat": "1", "lon": "2"}])
+    g.lookup("anywhere")
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_failed_cache_write_keeps_the_previous_cache(tmp_path: Path, monkeypatch) -> None:
+    cache_path = tmp_path / "cache.json"
+    cache_path.write_text(json.dumps({"prev": {"lat": 9.0, "lng": 9.0}}))
+    g = make_geocoder(tmp_path, [{"lat": "1", "lon": "2"}])
+
+    import scraper.geocode as geocode_mod
+
+    def boom(src, dst):
+        raise OSError("simulated disk failure")
+
+    monkeypatch.setattr(geocode_mod.os, "replace", boom)
+    with pytest.raises(OSError):
+        g.lookup("anywhere")
+    assert json.loads(cache_path.read_text()) == {"prev": {"lat": 9.0, "lng": 9.0}}
